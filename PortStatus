@@ -1,0 +1,99 @@
+cat << 'EOF' | bash
+#!/bin/bash
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+NC='\033[0m'
+
+COMMUNITY="public"
+PORTS=(161 22 80)
+TIMEOUT=2
+
+IPS=(
+    "192.168.1.254"
+    "192.168.1.10"
+    "192.168.1.200"
+)
+
+test_ping() {
+    ping -c 1 -W $TIMEOUT "$1" > /dev/null 2>&1
+    return $?
+}
+
+test_port() {
+    local ip=$1
+    local port=$2
+    if [ "$port" -eq 161 ]; then
+        # Port 161 en UDP
+        nc -vu -w $TIMEOUT "$ip" $port > /dev/null 2>&1
+    else
+        # Autres ports en TCP
+        nc -v -w $TIMEOUT "$ip" $port > /dev/null 2>&1
+    fi
+    return $?
+}
+
+test_snmp() {
+    local ip=$1
+    snmpwalk -v 2c -c "$COMMUNITY" -t $TIMEOUT -r 0 "$ip" 1.3.6.1.2.1.1.5 > /dev/null 2>&1
+    return $?
+}
+
+get_hostname() {
+    local ip=$1
+    local result=$(snmpwalk -v 2c -c "$COMMUNITY" -t $TIMEOUT -r 0 -Oqv "$ip" 1.3.6.1.2.1.1.5 2>/dev/null)
+    echo "$result"
+}
+
+for ip in "${IPS[@]}"; do
+    [[ -z "$ip" ]] && continue
+    
+    status="OK"
+    failed_tests=()
+    port161_ok=false
+    
+    if ! test_ping "$ip"; then
+        status="FAIL"
+        failed_tests+=("Ping")
+    fi
+    
+    ports_status=""
+    for port in "${PORTS[@]}"; do
+        if test_port "$ip" "$port"; then
+            ports_status+="${GREEN}Port${port}:OK${NC} "
+            [ "$port" -eq 161 ] && port161_ok=true
+        else
+            ports_status+="${RED}Port${port}:FAIL${NC} "
+            status="FAIL"
+            failed_tests+=("Port${port}")
+        fi
+    done
+    
+    snmp_status=""
+    if [ "$port161_ok" = true ]; then
+        if test_snmp "$ip"; then
+            snmp_status="${GREEN}snmpwalk:OK${NC}"
+        else
+            snmp_status="${RED}snmpwalk:FAIL${NC}"
+            status="FAIL"
+            failed_tests+=("SNMPGet")
+        fi
+    fi
+    
+    hostname=$(get_hostname "$ip")
+    if [ "$status" = "OK" ]; then
+        if [ -n "$hostname" ]; then
+            echo -e "${GREEN}${ip}${NC} - ${hostname} - ${ports_status}${snmp_status}"
+        else
+            echo -e "${GREEN}${ip}${NC} - ${ports_status}${snmp_status}"
+        fi
+    else
+        failed_list=$(IFS=,; echo "${failed_tests[*]}")
+        if [ -n "$hostname" ]; then
+            echo -e "${RED}${ip}${NC} (${failed_list}) - ${hostname} - ${ports_status}${snmp_status}"
+        else
+            echo -e "${RED}${ip}${NC} (${failed_list}) - ${ports_status}${snmp_status}"
+        fi
+    fi
+done
+EOF
